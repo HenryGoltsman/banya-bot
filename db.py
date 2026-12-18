@@ -38,9 +38,22 @@ def init_db():
             place TEXT,
             notes TEXT,
             created_by INTEGER,
-            created_at TEXT
+            created_at TEXT,
+            start_place TEXT DEFAULT 'Бутово',
+            start_coords TEXT DEFAULT '55.542300,37.566500',
+            dest_coords TEXT DEFAULT '54.802600,37.381510'
         )
     """)
+    for col, default in [
+        ("start_place", "'Бутово'"),
+        ("start_coords", "'55.542300,37.566500'"),
+        ("dest_coords", "'54.802600,37.381510'"),
+    ]:
+        try:
+            cur.execute(f"ALTER TABLE banyas ADD COLUMN {col} TEXT DEFAULT {default}")
+        except sqlite3.OperationalError:
+            pass
+
     cur.execute("""
         CREATE TABLE IF NOT EXISTS quotes (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -152,23 +165,35 @@ def get_all_users():
     conn.close()
     return rows
 
-def add_banya(date: str, time_: str, place: str, notes: str, created_by: int):
+def add_banya(date: str, time_: str, place: str, notes: str, created_by: int,
+              start_place: str = "Бутово",
+              start_coords: str = "55.542300,37.566500",
+              dest_coords: str = "54.802600,37.381510"):
     conn = _conn()
     cur = conn.cursor()
     cur.execute(
-        "INSERT INTO banyas (date, time, place, notes, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?)",
-        (date, time_, place, notes, created_by, datetime.now().isoformat()),
+        """INSERT INTO banyas
+           (date, time, place, notes, created_by, created_at, start_place, start_coords, dest_coords)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+        (date, time_, place, notes, created_by, datetime.now().isoformat(),
+         start_place, start_coords, dest_coords),
     )
     conn.commit()
     conn.close()
 
-def upsert_banya(date: str, time_: str, place: str, notes: str, created_by: int):
+def upsert_banya(date: str, time_: str, place: str, notes: str, created_by: int,
+                 start_place: str = "Бутово",
+                 start_coords: str = "55.542300,37.566500",
+                 dest_coords: str = "54.802600,37.381510"):
     conn = _conn()
     cur = conn.cursor()
     cur.execute("DELETE FROM banyas WHERE date = ?", (date,))
     cur.execute(
-        "INSERT INTO banyas (date, time, place, notes, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?)",
-        (date, time_, place, notes, created_by, datetime.now().isoformat()),
+        """INSERT INTO banyas
+           (date, time, place, notes, created_by, created_at, start_place, start_coords, dest_coords)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+        (date, time_, place, notes, created_by, datetime.now().isoformat(),
+         start_place, start_coords, dest_coords),
     )
     conn.commit()
     conn.close()
@@ -186,7 +211,8 @@ def get_next_banya():
     cur = conn.cursor()
     today = msk_today()
     cur.execute(
-        "SELECT id, date, time, place, notes FROM banyas WHERE date >= ? ORDER BY date ASC, time ASC LIMIT 1",
+        """SELECT id, date, time, place, notes, start_place, start_coords, dest_coords
+           FROM banyas WHERE date >= ? ORDER BY date ASC, time ASC LIMIT 1""",
         (today,),
     )
     row = cur.fetchone()
