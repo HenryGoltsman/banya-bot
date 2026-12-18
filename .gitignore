@@ -1,0 +1,7 @@
+venv/
+.env
+banya.db
+.chatid
+__pycache__/
+*.pyc
+.DS_Store
