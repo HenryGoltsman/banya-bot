@@ -3,6 +3,8 @@ import asyncio
 import logging
 import os
 import random
+import re
+import shlex
 import time
 import aiohttp
 from datetime import datetime, timedelta
@@ -101,6 +103,37 @@ def is_quiet_hours():
 def week_key():
     iso = msk_now().isocalendar()
     return f"{iso[0]}-W{iso[1]:02d}"
+
+
+def normalize_date(s: str):
+    s = s.strip().replace("/", ".").replace("-", ".").replace("_", ".")
+    parts = s.split(".")
+    if len(parts) != 3:
+        return None
+    try:
+        a, b, c = int(parts[0]), int(parts[1]), int(parts[2])
+    except ValueError:
+        return None
+    if len(parts[0]) == 4:
+        y, m, d = a, b, c
+    else:
+        y = c if c >= 100 else 2000 + c
+        d, m = a, b
+    try:
+        return datetime(y, m, d).strftime("%Y-%m-%d")
+    except ValueError:
+        return None
+
+
+def normalize_time(s: str):
+    s = s.strip().replace(".", ":").replace("-", ":")
+    m = re.fullmatch(r"(\d{1,2}):(\d{2})", s)
+    if not m:
+        return None
+    h, mi = int(m.group(1)), int(m.group(2))
+    if 0 <= h <= 23 and 0 <= mi <= 59:
+        return f"{h:02d}:{mi:02d}"
+    return None
 
 
 def fmt_user(row):
@@ -259,6 +292,7 @@ async def cmd_start(message: Message):
         "Команды:\n"
         "/banya — следующая баня\n"
         "/setbanya — добавить баню\n"
+        "/clearbanya — удалить предстоящие бани\n"
         "/poll — опрос «кто идёт»\n"
         "/rating — рейтинг\n"
         "/top — топ-3\n"
@@ -299,19 +333,67 @@ async def cmd_bind(message: Message):
 
 @dp.message(Command("setbanya"))
 async def cmd_setbanya(message: Message):
-    parts = message.text.split(maxsplit=3)
-    if len(parts) < 4:
+    raw = (message.text or "")[len("/setbanya"):].strip()
+    if not raw:
         await message.answer(
-            "Формат: <code>/setbanya YYYY-MM-DD HH:MM \"Место\" \"Заметки\"</code>\n"
-            "Пример: <code>/setbanya 2026-01-08 18:00 \"Романовские Дворики\" \"Веник берём\"</code>"
+            "Формат:\n"
+            "<code>/setbanya 24.12.2026 20:00 Романовские Дворики | сбор в 20:00</code>\n"
+            "или в кавычках:\n"
+            "<code>/setbanya 2026-12-24 20:00 \"Дом у озера\" \"веник и чай берём\"</code>"
         )
         return
-    _, date, tm, rest = parts
-    tail = rest.split(maxsplit=1)
-    place = tail[0].strip('"')
-    notes = tail[1].strip('"') if len(tail) > 1 else ""
-    db.add_banya(date, tm, place, notes, message.from_user.id)
-    await message.answer(f"✅ Баня добавлена: <b>{date} {tm}</b>, {place}")
+
+    if "|" in raw:
+        left, right = raw.split("|", 1)
+        notes = right.strip().strip('"')
+    else:
+        left, notes = raw, ""
+
+    try:
+        tokens = shlex.split(left)
+    except ValueError:
+        tokens = left.split()
+
+    date_val = None
+    time_val = None
+    place_tokens = []
+
+    for tok in tokens:
+        if date_val is None:
+            nd = normalize_date(tok)
+            if nd:
+                date_val = nd
+                continue
+        if time_val is None:
+            nt = normalize_time(tok)
+            if nt:
+                time_val = nt
+                continue
+        place_tokens.append(tok)
+
+    place = " ".join(place_tokens).strip().strip('"')
+
+    if not date_val or not time_val or not place:
+        await message.answer(
+            "Не смог разобрать дату, время или место 🤷\n"
+            "Пример:\n"
+            "<code>/setbanya 24.12.2026 20:00 Романовские Дворики | сбор в 20:00</code>"
+        )
+        return
+
+    db.upsert_banya(date_val, time_val, place, notes, message.from_user.id)
+    await message.answer(
+        f"✅ Баня сохранена:\n"
+        f"📅 <b>{date_val}</b> в <b>{time_val}</b>\n"
+        f"📍 <b>{place}</b>\n"
+        f"📝 {notes or '—'}"
+    )
+
+
+@dp.message(Command("clearbanya"))
+async def cmd_clearbanya(message: Message):
+    db.delete_future_banyas()
+    await message.answer("🧹 Все предстоящие бани удалены. Теперь добавь новую через /setbanya.")
 
 
 @dp.message(Command("banya"))
@@ -323,7 +405,7 @@ async def cmd_banya(message: Message):
             "Но по традиции ждём в четверг!\n"
             f"📍 <b>ДНП Романовские Дворики</b>\n"
             f"🗺 <a href=\"{MAP_URL}\">Открыть на Яндекс.Картах</a>\n\n"
-            "Добавить дату: <code>/setbanya 2026-01-08 18:00 \"Романовские Дворики\" \"Веник берём\"</code>"
+            "Добавить: <code>/setbanya 24.12.2026 20:00 Романовские Дворики | сбор в 20:00</code>"
         )
         await message.answer(text, reply_markup=banya_keyboard())
         return
@@ -718,7 +800,7 @@ async def job_thursday():
             f"🧖‍♂️ <b>Сегодня баня!</b>\n\n"
             f"{weather_text}\n\n"
             f"🚗 Выезд из Москвы: лучше выезжать пораньше, чтобы не стоять в пробках.\n"
-            f"⏳ До бани: {build_countdown_text().splitlines()[-1]}\n\n"
+            f"⏳ {build_countdown_text().splitlines()[-1]}\n\n"
             f"Веник сам себя не возьмёт!"
         )
         await bot.send_message(chat_id, text, reply_markup=banya_keyboard())

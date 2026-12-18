@@ -1,10 +1,13 @@
 import sqlite3
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 
 DB_PATH = "banya.db"
 
 def _conn():
     return sqlite3.connect(DB_PATH)
+
+def msk_today():
+    return (datetime.now(timezone.utc) + timedelta(hours=3)).date().isoformat()
 
 def init_db():
     conn = _conn()
@@ -86,13 +89,12 @@ def get_or_create_user(user_id: int, username, full_name):
             "INSERT INTO users (user_id, username, full_name, wishes, created_at) VALUES (?, ?, ?, 0, ?)",
             (user_id, username, full_name, datetime.now().isoformat()),
         )
-        conn.commit()
     else:
         cur.execute(
             "UPDATE users SET username = ?, full_name = ? WHERE user_id = ?",
             (username, full_name, user_id),
         )
-        conn.commit()
+    conn.commit()
     conn.close()
 
 def get_user(user_id: int):
@@ -160,12 +162,31 @@ def add_banya(date: str, time_: str, place: str, notes: str, created_by: int):
     conn.commit()
     conn.close()
 
+def upsert_banya(date: str, time_: str, place: str, notes: str, created_by: int):
+    conn = _conn()
+    cur = conn.cursor()
+    cur.execute("DELETE FROM banyas WHERE date = ?", (date,))
+    cur.execute(
+        "INSERT INTO banyas (date, time, place, notes, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+        (date, time_, place, notes, created_by, datetime.now().isoformat()),
+    )
+    conn.commit()
+    conn.close()
+
+def delete_future_banyas():
+    conn = _conn()
+    cur = conn.cursor()
+    today = msk_today()
+    cur.execute("DELETE FROM banyas WHERE date >= ?", (today,))
+    conn.commit()
+    conn.close()
+
 def get_next_banya():
     conn = _conn()
     cur = conn.cursor()
-    today = datetime.now().date().isoformat()
+    today = msk_today()
     cur.execute(
-        "SELECT id, date, time, place, notes FROM banyas WHERE date >= ? ORDER BY date ASC LIMIT 1",
+        "SELECT id, date, time, place, notes FROM banyas WHERE date >= ? ORDER BY date ASC, time ASC LIMIT 1",
         (today,),
     )
     row = cur.fetchone()
