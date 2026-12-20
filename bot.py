@@ -41,16 +41,23 @@ LAST_TIP_TS = 0.0
 TIP_COOLDOWN = 4 * 3600
 KEYWORD_COOLDOWN = 600
 
-DEFAULT_DEST_NAME = "ДНП Романовские Дворики"
+DEFAULT_DEST_NAME = "Банька Димана"
 DEFAULT_DEST_COORDS = "54.802600,37.381510"
-DEFAULT_START_NAME = "Бутово"
-DEFAULT_START_COORDS = "55.542300,37.566500"
+DEFAULT_START_NAME = "ст. Бутово"
+DEFAULT_START_COORDS = "55.542046,37.572248"
 
-START_POINTS = {
-    "бутово": ("🚉 Бутово", "55.542300,37.566500"),
-    "южная": ("🚇 Б-р Дмитрия Донского", "55.565200,37.576900"),
-    "центр": ("🏙 Центр Москвы", "55.755800,37.617300"),
-}
+PLACE_PRESETS = [
+    ("📍 Банька Димана", "54.802600,37.381510"),
+    ("📍 Банька в Дрожжях", "55.531814,37.583410"),
+    ("📍 Банька Ганса", "55.066140,37.439460"),
+    ("📍 Общественная баня", ""),
+]
+
+TIME_PRESETS = [
+    "12:00", "13:00", "14:00",
+    "15:00", "16:00", "17:00",
+    "18:00", "19:00", "20:00",
+]
 
 SHMOT_ITEMS = [
     "🧹 Веники (2–3 шт.)",
@@ -75,7 +82,6 @@ WEATHER_CODES = {
 
 FORM_STATES: dict[tuple[int, int], dict] = {}
 FORM_TIMEOUT = 15 * 60
-FORM_STEPS = ["place", "coords", "date", "time", "start", "notes", "confirm"]
 
 
 class UserRegistrationMiddleware(BaseMiddleware):
@@ -156,16 +162,6 @@ def fmt_dmy(date_str: str):
         return date_str
 
 
-def nearest_thursday_dates():
-    now = msk_now()
-    days_ahead = (3 - now.weekday()) % 7
-    if days_ahead == 0 and now.hour >= 18:
-        days_ahead = 7
-    d1 = now + timedelta(days=days_ahead)
-    d2 = d1 + timedelta(days=7)
-    return d1.strftime("%Y-%m-%d"), d2.strftime("%Y-%m-%d")
-
-
 def parse_coords(text: str):
     m = re.search(r"(-?\d{1,2}\.\d+)\s*[,;\s]\s*(-?\d{1,3}\.\d+)", text)
     if not m:
@@ -182,31 +178,24 @@ def parse_coords(text: str):
 
 def resolve_dest_coords(place: str, notes: str = ""):
     low = (place + " " + (notes or "")).lower()
-    if "романов" in low or "дворик" in low or "заокск" in low:
-        return DEFAULT_DEST_COORDS
+    if "диман" in low or "романов" in low:
+        return "54.802600,37.381510"
+    if "дрожж" in low:
+        return "55.531814,37.583410"
+    if "ганс" in low:
+        return "55.066140,37.439460"
     c = parse_coords(place + " " + (notes or ""))
     if c:
         return c
-    return None
+    return ""
 
 
-def resolve_start(start_query: str):
-    if not start_query:
-        return DEFAULT_START_NAME, DEFAULT_START_COORDS
-    low = start_query.strip().lower()
-    for k, (name, coords) in START_POINTS.items():
-        if k in low:
-            return name, coords
-    c = parse_coords(start_query)
-    if c:
-        return start_query.strip(), c
-    return start_query.strip(), DEFAULT_START_COORDS
-
-
-def make_route_url(start_coords: str, dest_coords: str):
-    s = urllib.parse.quote(start_coords.strip())
-    d = urllib.parse.quote(dest_coords.strip())
-    return f"https://yandex.ru/maps/?rtext={s}~{d}&rtt=auto"
+def make_route_url(dest_coords: str, place: str = ""):
+    if dest_coords:
+        s = urllib.parse.quote(DEFAULT_START_COORDS)
+        d = urllib.parse.quote(dest_coords.strip())
+        return f"https://yandex.ru/maps/?rtext={s}~{d}&rtt=auto"
+    return "https://yandex.ru/maps/?text=" + urllib.parse.quote(place or DEFAULT_DEST_NAME)
 
 
 def make_point_url(dest_coords: str, place: str = ""):
@@ -266,12 +255,12 @@ def main_menu_keyboard():
     return InlineKeyboardMarkup(inline_keyboard=kb)
 
 
-def banya_keyboard(dest_coords: str = DEFAULT_DEST_COORDS, start_coords: str = DEFAULT_START_COORDS, place: str = ""):
-    route_url = make_route_url(start_coords, dest_coords) if dest_coords else "https://yandex.ru/maps/?text=" + urllib.parse.quote(place)
+def banya_keyboard(dest_coords: str = DEFAULT_DEST_COORDS, place: str = ""):
+    route_url = make_route_url(dest_coords, place)
     point_url = make_point_url(dest_coords, place)
     kb = [
         [
-            InlineKeyboardButton(text="🗺 Маршрут (пробки)", url=route_url),
+            InlineKeyboardButton(text="🗺 Маршрут из Бутово (пробки)", url=route_url),
         ],
         [
             InlineKeyboardButton(text="📍 Точка на карте", url=point_url),
@@ -290,17 +279,17 @@ def banya_keyboard(dest_coords: str = DEFAULT_DEST_COORDS, start_coords: str = D
 
 
 def route_keyboard(dest_coords: str = DEFAULT_DEST_COORDS, place: str = DEFAULT_DEST_NAME):
-    kb = []
-    for key, (name, coords) in START_POINTS.items():
-        kb.append([
+    kb = [
+        [
             InlineKeyboardButton(
-                text=f"🚗 {name} → Баня",
-                url=make_route_url(coords, dest_coords) if dest_coords else "https://yandex.ru/maps/?text=" + urllib.parse.quote(place)
+                text="🚉 ст. Бутово → Баня (пробки)",
+                url=make_route_url(dest_coords, place)
             )
-        ])
-    kb.append([
-        InlineKeyboardButton(text="📍 Точка на карте", url=make_point_url(dest_coords, place))
-    ])
+        ],
+        [
+            InlineKeyboardButton(text="📍 Точка / поиск на карте", url=make_point_url(dest_coords, place))
+        ],
+    ]
     return InlineKeyboardMarkup(inline_keyboard=kb)
 
 
@@ -393,114 +382,90 @@ async def send_banya_poll(chat_id: int, intro: str = ""):
         db.save_poll(poll_msg.poll.id)
 
 
+# ---------- Пошаговая форма (5 шагов) ----------
+
+def get_steps_for_state(state: dict):
+    if state.get("need_coords"):
+        return ["place", "coords", "date", "time", "confirm"]
+    return ["place", "date", "time", "confirm"]
+
+
 def render_form_step(state: dict):
     step = state["step"]
+    steps = get_steps_for_state(state)
+    step_num = steps.index(step) + 1 if step in steps else 1
+    total = len(steps)
+
     if step == "place":
         text = (
-            "🧖‍♂️ <b>Назначение бани — Шаг 1 из 7</b>\n\n"
-            "📍 <b>Введите название / место бани</b>\n"
-            "Напишите в чат (например: <code>ДНП Романовские Дворики</code>)\n"
-            "или нажмите кнопку ниже.\n\n"
+            f"🧖‍♂️ <b>Назначение бани — Шаг {step_num} из {total}</b>\n\n"
+            "📍 <b>Выбери место бани кнопкой ниже</b>\n"
+            "или напиши своё название текстом.\n\n"
             "Отмена в любой момент: /cancel"
         )
-        kb = [
-            [InlineKeyboardButton(text="📍 ДНП Романовские Дворики", callback_data="form:preset_place")],
-            [InlineKeyboardButton(text="❌ Отмена", callback_data="form:cancel")],
-        ]
+        kb = [[InlineKeyboardButton(text=name, callback_data=f"form:place:{i}")] for i, (name, _) in enumerate(PLACE_PRESETS)]
+        kb.append([InlineKeyboardButton(text="❌ Отмена", callback_data="form:cancel")])
+
     elif step == "coords":
         text = (
-            "🧖‍♂️ <b>Назначение бани — Шаг 2 из 7</b>\n\n"
+            f"🧖‍♂️ <b>Назначение бани — Шаг {step_num} из {total}</b>\n\n"
             f"📍 Место: <b>{state['place']}</b>\n\n"
-            "📌 <b>Введите координаты:</b> <code>широта,долгота</code>\n"
-            "Например: <code>54.802600, 37.381510</code>\n"
-            "или нажмите кнопку для Романовских Двориков."
+            "📌 Введи координаты в формате <code>55.531814, 37.583410</code>\n"
+            "или нажми кнопку «Без координат (искать по названию)»."
         )
         kb = [
-            [InlineKeyboardButton(text="📌 54.802600, 37.381510", callback_data="form:preset_coords")],
+            [InlineKeyboardButton(text="🔍 Без координат (по названию)", callback_data="form:nocoords")],
             [
                 InlineKeyboardButton(text="⬅️ Назад", callback_data="form:back"),
                 InlineKeyboardButton(text="❌ Отмена", callback_data="form:cancel"),
             ],
         ]
+
     elif step == "date":
-        d1, d2 = nearest_thursday_dates()
         text = (
-            "🧖‍♂️ <b>Назначение бани — Шаг 3 из 7</b>\n\n"
-            f"📍 {state['place']}\n📌 {state['dest_coords']}\n\n"
-            "📅 <b>Введите дату бани:</b>\n"
-            "Например: <code>24.12.2026</code> или <code>24.12.26</code>\n"
-            "или выберите быстрый вариант:"
+            f"🧖‍♂️ <b>Назначение бани — Шаг {step_num} из {total}</b>\n\n"
+            f"📍 {state['place']}\n\n"
+            "📅 <b>Введи дату бани текстом</b>\n"
+            "Формат: <code>24.12.26</code> (или <code>24.12.2026</code>)."
         )
         kb = [
-            [InlineKeyboardButton(text=f"📅 Ближайший четверг ({fmt_dmy(d1)})", callback_data=f"form:preset_date:{d1}")],
-            [InlineKeyboardButton(text=f"📅 Следующий четверг ({fmt_dmy(d2)})", callback_data=f"form:preset_date:{d2}")],
             [
                 InlineKeyboardButton(text="⬅️ Назад", callback_data="form:back"),
                 InlineKeyboardButton(text="❌ Отмена", callback_data="form:cancel"),
             ],
         ]
+
     elif step == "time":
         text = (
-            "🧖‍♂️ <b>Назначение бани — Шаг 4 из 7</b>\n\n"
+            f"🧖‍♂️ <b>Назначение бани — Шаг {step_num} из {total}</b>\n\n"
             f"📍 {state['place']}\n📅 {fmt_dmy(state['date'])}\n\n"
-            "🕐 <b>Введите время начала бани:</b> <code>20:00</code>\n"
-            "или выберите кнопку:"
+            "🕐 <b>Выбери время начала бани:</b>"
         )
-        kb = [
-            [
-                InlineKeyboardButton(text="18:00", callback_data="form:preset_time:18:00"),
-                InlineKeyboardButton(text="19:00", callback_data="form:preset_time:19:00"),
-                InlineKeyboardButton(text="20:00", callback_data="form:preset_time:20:00"),
-                InlineKeyboardButton(text="21:00", callback_data="form:preset_time:21:00"),
-            ],
-            [
-                InlineKeyboardButton(text="⬅️ Назад", callback_data="form:back"),
-                InlineKeyboardButton(text="❌ Отмена", callback_data="form:cancel"),
-            ],
-        ]
-    elif step == "start":
-        text = (
-            "🧖‍♂️ <b>Назначение бани — Шаг 5 из 7</b>\n\n"
-            f"📍 {state['place']}\n📅 {fmt_dmy(state['date'])} · 🕐 {state['time']}\n\n"
-            "🚉 <b>Где и во сколько сбор / откуда выезжаем?</b>\n"
-            "Например: <code>Бутово, сбор в 18:30</code>\n"
-            "или выберите готовую точку:"
-        )
-        kb = [
-            [InlineKeyboardButton(text="🚉 Бутово", callback_data="form:preset_start:бутово")],
-            [InlineKeyboardButton(text="🚇 Б-р Дмитрия Донского", callback_data="form:preset_start:южная")],
-            [InlineKeyboardButton(text="🏙 Центр Москвы", callback_data="form:preset_start:центр")],
-            [
-                InlineKeyboardButton(text="⬅️ Назад", callback_data="form:back"),
-                InlineKeyboardButton(text="❌ Отмена", callback_data="form:cancel"),
-            ],
-        ]
-    elif step == "notes":
-        text = (
-            "🧖‍♂️ <b>Назначение бани — Шаг 6 из 7</b>\n\n"
-            f"📍 {state['place']}\n📅 {fmt_dmy(state['date'])} · 🕐 {state['time']}\n🚉 {state['start_place']}\n\n"
-            "📝 <b>Добавьте заметки</b> (что взять, пароль от калитки и т.п.)\n"
-            "или нажмите «Пропустить»:"
-        )
-        kb = [
-            [InlineKeyboardButton(text="⏭ Пропустить", callback_data="form:preset_notes_skip")],
-            [
-                InlineKeyboardButton(text="⬅️ Назад", callback_data="form:back"),
-                InlineKeyboardButton(text="❌ Отмена", callback_data="form:cancel"),
-            ],
-        ]
-    else:
-        route_url = make_route_url(state["start_coords"], state["dest_coords"])
+        kb = []
+        row = []
+        for t in TIME_PRESETS:
+            row.append(InlineKeyboardButton(text=t, callback_data=f"form:time:{t}"))
+            if len(row) == 3:
+                kb.append(row)
+                row = []
+        if row:
+            kb.append(row)
+        kb.append([
+            InlineKeyboardButton(text="⬅️ Назад", callback_data="form:back"),
+            InlineKeyboardButton(text="❌ Отмена", callback_data="form:cancel"),
+        ])
+
+    else:  # confirm
+        route_url = make_route_url(state["dest_coords"], state["place"])
         point_url = make_point_url(state["dest_coords"], state["place"])
+        coords_str = state["dest_coords"] or "по названию (без координат)"
         text = (
-            "🧖‍♂️ <b>Назначение бани — Шаг 7 из 7: Проверка</b>\n\n"
+            f"🧖‍♂️ <b>Назначение бани — Шаг {step_num} из {total}: Проверка</b>\n\n"
             f"📍 <b>Место:</b> {state['place']}\n"
-            f"📌 <b>Координаты:</b> <code>{state['dest_coords']}</code>\n"
+            f"📌 <b>Координаты:</b> <code>{coords_str}</code>\n"
             f"📅 <b>Дата:</b> {fmt_dmy(state['date'])}\n"
-            f"🕐 <b>Время:</b> {state['time']}\n"
-            f"🚉 <b>Сбор / старт:</b> {state['start_place']}\n"
-            f"📝 <b>Заметки:</b> {state['notes'] or '—'}\n\n"
-            f"🗺 <a href=\"{route_url}\">Маршрут с пробками</a> · "
+            f"🕐 <b>Время:</b> {state['time']}\n\n"
+            f"🗺 <a href=\"{route_url}\">Маршрут из Бутово (пробки)</a> · "
             f"<a href=\"{point_url}\">Точка на карте</a>\n\n"
             "Всё верно?"
         )
@@ -512,6 +477,7 @@ def render_form_step(state: dict):
             ],
             [InlineKeyboardButton(text="❌ Отмена", callback_data="form:cancel")],
         ]
+
     return text, InlineKeyboardMarkup(inline_keyboard=kb)
 
 
@@ -520,12 +486,10 @@ def new_form_state(user_id: int):
         "user_id": user_id,
         "step": "place",
         "place": "",
-        "dest_coords": DEFAULT_DEST_COORDS,
+        "dest_coords": "",
+        "need_coords": False,
         "date": "",
         "time": "",
-        "start_place": "",
-        "start_coords": DEFAULT_START_COORDS,
-        "notes": "",
         "prompt_msg_id": None,
         "updated_at": time.time(),
     }
@@ -553,8 +517,11 @@ async def handle_form_callback(callback: CallbackQuery):
     chat_id = callback.message.chat.id if callback.message else callback.from_user.id
     user_id = callback.from_user.id
     key = (chat_id, user_id)
-    data = callback.data
-    action = data.split(":", 1)[1]
+
+    # КРИТИЧЕСКИЙ ФИКС: разбиваем максимум на 3 части, чтобы "12:00" не ломалось
+    parts = callback.data.split(":", 2)
+    action = parts[1] if len(parts) > 1 else ""
+    value = parts[2] if len(parts) > 2 else None
 
     if action == "start":
         state = new_form_state(user_id)
@@ -568,7 +535,7 @@ async def handle_form_callback(callback: CallbackQuery):
 
     state = FORM_STATES.get(key)
     if not state:
-        await callback.answer("Форма устарела или не найдена. Запусти заново: /setbanya", show_alert=True)
+        await callback.answer("Форма устарела. Запусти заново: /setbanya", show_alert=True)
         return
 
     if action == "cancel":
@@ -587,85 +554,90 @@ async def handle_form_callback(callback: CallbackQuery):
         return
 
     if action == "back":
-        idx = FORM_STEPS.index(state["step"])
+        steps = get_steps_for_state(state)
+        idx = steps.index(state["step"]) if state["step"] in steps else 0
         if idx > 0:
-            state["step"] = FORM_STEPS[idx - 1]
+            state["step"] = steps[idx - 1]
             await edit_form_step(callback.message, state)
             await callback.answer()
         else:
             await callback.answer("Это первый шаг")
         return
 
-    if action == "preset_place":
-        state["place"] = DEFAULT_DEST_NAME
-        state["dest_coords"] = DEFAULT_DEST_COORDS
-        state["step"] = "coords"
-    elif action == "preset_coords":
-        state["dest_coords"] = DEFAULT_DEST_COORDS
-        state["step"] = "date"
-    elif action == "preset_date":
-        date_val = data.split(":", 2)[2]
-        nd = normalize_date(date_val)
-        if not nd:
-            await callback.answer("Некорректная дата", show_alert=True)
+    if action == "place":
+        try:
+            idx = int(value)
+        except (TypeError, ValueError):
+            await callback.answer("Ошибка выбора места", show_alert=True)
             return
-        state["date"] = nd
-        state["step"] = "time"
-    elif action == "preset_time":
-        tm_val = data.split(":", 2)[2]
-        nt = normalize_time(tm_val)
+        if 0 <= idx < len(PLACE_PRESETS):
+            name, coords = PLACE_PRESETS[idx]
+            state["place"] = name.replace("📍 ", "").strip()
+            state["dest_coords"] = coords
+            if coords:
+                state["need_coords"] = False
+                state["step"] = "date"
+            else:
+                state["need_coords"] = True
+                state["step"] = "coords"
+        else:
+            await callback.answer()
+            return
+
+    elif action == "nocoords":
+        state["dest_coords"] = ""
+        state["need_coords"] = True
+        state["step"] = "date"
+
+    elif action == "time":
+        nt = normalize_time(value or "")
         if not nt:
             await callback.answer("Некорректное время", show_alert=True)
             return
         state["time"] = nt
-        state["step"] = "start"
-    elif action == "preset_start":
-        key_start = data.split(":", 2)[2]
-        name, coords = START_POINTS.get(key_start, (DEFAULT_START_NAME, DEFAULT_START_COORDS))
-        state["start_place"] = name
-        state["start_coords"] = coords
-        state["step"] = "notes"
-    elif action == "preset_notes_skip":
-        state["notes"] = ""
         state["step"] = "confirm"
+
     elif action == "confirm":
         if not state["date"] or not state["time"] or not state["place"]:
             await callback.answer("Не все поля заполнены", show_alert=True)
             return
         db.upsert_banya(
-            state["date"], state["time"], state["place"], state["notes"],
+            state["date"],
+            state["time"],
+            state["place"],
+            "",
             user_id,
-            start_place=state["start_place"],
-            start_coords=state["start_coords"],
+            start_place=DEFAULT_START_NAME,
+            start_coords=DEFAULT_START_COORDS,
             dest_coords=state["dest_coords"],
         )
         FORM_STATES.pop(key, None)
-        route_url = make_route_url(state["start_coords"], state["dest_coords"])
+        route_url = make_route_url(state["dest_coords"], state["place"])
         point_url = make_point_url(state["dest_coords"], state["place"])
         final_text = (
             "✅ <b>Баня сохранена!</b>\n\n"
-            f"📅 Дата: <b>{state['date']}</b>\n"
+            f"📅 Дата: <b>{fmt_dmy(state['date'])}</b>\n"
             f"🕐 Время: <b>{state['time']}</b>\n"
             f"📍 Место: <b>{state['place']}</b>\n"
-            f"📌 Координаты: <code>{state['dest_coords']}</code>\n"
-            f"🚉 Сбор / старт: <b>{state['start_place']}</b>\n"
-            f"📝 Заметки: {state['notes'] or '—'}\n\n"
+            f"📌 Координаты: <code>{state['dest_coords'] or 'по названию'}</code>\n"
+            f"🚉 Старт: <b>{DEFAULT_START_NAME}</b>\n\n"
             f"🗺 <a href=\"{route_url}\">Маршрут с пробками</a>\n"
             f"📍 <a href=\"{point_url}\">Точка на карте</a>"
         )
         try:
             await callback.message.edit_text(
                 final_text,
-                reply_markup=banya_keyboard(state["dest_coords"], state["start_coords"], state["place"]),
+                reply_markup=banya_keyboard(state["dest_coords"], state["place"]),
             )
         except Exception:
             await bot.send_message(
                 chat_id,
                 final_text,
-                reply_markup=banya_keyboard(state["dest_coords"], state["start_coords"], state["place"]),
+                reply_markup=banya_keyboard(state["dest_coords"], state["place"]),
             )
         await callback.answer("Сохранено! ✅")
         return
+
     else:
         await callback.answer()
         return
@@ -677,7 +649,7 @@ async def handle_form_callback(callback: CallbackQuery):
 async def handle_form_text(message: Message, state: dict):
     if time.time() - state.get("updated_at", 0) > FORM_TIMEOUT:
         FORM_STATES.pop((message.chat.id, message.from_user.id), None)
-        await message.answer("⌛ Форма назначения бани устарела (прошло больше 15 минут). Начни заново: /setbanya")
+        await message.answer("⌛ Форма устарела (прошло больше 15 минут). Начни заново: /setbanya")
         return
 
     text = (message.text or "").strip()
@@ -685,56 +657,64 @@ async def handle_form_text(message: Message, state: dict):
 
     if step == "place":
         state["place"] = text[:120]
-        if "романов" in text.lower() or "дворик" in text.lower():
-            state["dest_coords"] = DEFAULT_DEST_COORDS
-        state["step"] = "coords"
+        low = text.lower()
+        if "диман" in low:
+            state["dest_coords"] = "54.802600,37.381510"
+            state["need_coords"] = False
+            state["step"] = "date"
+        elif "дрожж" in low:
+            state["dest_coords"] = "55.531814,37.583410"
+            state["need_coords"] = False
+            state["step"] = "date"
+        elif "ганс" in low:
+            state["dest_coords"] = "55.066140,37.439460"
+            state["need_coords"] = False
+            state["step"] = "date"
+        else:
+            state["need_coords"] = True
+            state["step"] = "coords"
+
     elif step == "coords":
         coords = parse_coords(text)
         if not coords:
-            await message.answer("❌ Не понял координаты. Напиши в формате <code>54.802600, 37.381510</code>.")
+            await message.answer("❌ Не понял координаты. Напиши, например: <code>55.531814, 37.583410</code>, или нажми кнопку «Без координат».")
             return
         state["dest_coords"] = coords
         state["step"] = "date"
+
     elif step == "date":
         nd = normalize_date(text)
         if not nd:
-            await message.answer("❌ Не понял дату. Напиши, например: <code>24.12.2026</code> или <code>24.12.26</code>.")
+            await message.answer("❌ Не понял дату. Напиши в формате <code>24.12.26</code> или <code>24.12.2026</code>.")
             return
         state["date"] = nd
         state["step"] = "time"
+
     elif step == "time":
         nt = normalize_time(text)
         if not nt:
-            await message.answer("❌ Не понял время. Напиши в формате <code>20:00</code>.")
+            await message.answer("❌ Не понял время. Выбери кнопку выше или напиши <code>20:00</code>.")
             return
         state["time"] = nt
-        state["step"] = "start"
-    elif step == "start":
-        state["start_place"] = text[:120]
-        _, coords = resolve_start(text)
-        state["start_coords"] = coords
-        state["step"] = "notes"
-    elif step == "notes":
-        state["notes"] = text[:300]
         state["step"] = "confirm"
-    else:
-        return
 
     await send_form_step_new(message.chat.id, state)
 
+
+# ---------- Команды ----------
 
 @dp.message(Command("start", "help"))
 async def cmd_start(message: Message):
     db.get_or_create_user(message.from_user.id, message.from_user.username, message.from_user.full_name)
     await message.answer(
         "Привет! Я <b>Банный Бот</b> 🧖‍♂️\n"
-        "Помогаю нашей банной банде по четвергам в Тульской области.\n\n"
+        "Помогаю нашей банной банде собираться по четвергам.\n\n"
         "Команды:\n"
         "/setbanya — назначить баню (пошаговая форма)\n"
         "/banya — следующая баня + маршрут и карта\n"
-        "/route — маршрут с пробками\n"
+        "/route — маршрут с пробками из Бутово\n"
         "/clearbanya — удалить предстоящие бани\n"
-        "/cancel — отменить заполнение формы\n"
+        "/cancel — отменить форму\n"
         "/poll — опрос «кто идёт»\n"
         "/rating — рейтинг\n"
         "/top — топ-3\n"
@@ -742,14 +722,14 @@ async def cmd_start(message: Message):
         "/minus — штрафное пожелание (-5 lvl)\n"
         "/shmot — кто что берёт\n"
         "/quote — сохранить цитату (ответом)\n"
-        "/randomquote — случайная цитата из наших\n"
+        "/randomquote — случайная цитата\n"
         "/countdown — сколько до бани\n"
-        "/weather — погода в Романовских Двориках\n"
+        "/weather — погода\n"
         "/tip — банная мудрость\n"
         "/roll — случайный дежурный\n"
         "/rules — правила рейтинга\n"
-        "/backup — бэкап базы (в личку)\n"
-        "/bind — привязать этот чат для напоминаний\n\n"
+        "/backup — бэкап базы\n"
+        "/bind — привязать чат\n\n"
         "Или жми кнопки ниже 👇",
         reply_markup=main_menu_keyboard(),
     )
@@ -802,36 +782,35 @@ async def cmd_banya(message: Message):
     row = db.get_next_banya()
     if not row:
         text = (
-            "Пока следующая баня не назначена 🤷\n"
-            "Но по традиции ждём в четверг!\n"
+            "Пока следующая баня не назначена 🤷\n\n"
             f"📍 <b>{DEFAULT_DEST_NAME}</b>\n"
-            f"🗺 <a href=\"{make_route_url(DEFAULT_START_COORDS, DEFAULT_DEST_COORDS)}\">Маршрут из Бутово с пробками</a>\n"
-            f"📍 <a href=\"{make_point_url(DEFAULT_DEST_COORDS, DEFAULT_DEST_NAME)}\">Точка на Яндекс.Картах</a>\n\n"
-            "Назначить баню: /setbanya (пошаговая форма)"
+            f"🗺 <a href=\"{make_route_url(DEFAULT_DEST_COORDS, DEFAULT_DEST_NAME)}\">Маршрут из Бутово (пробки)</a>\n"
+            f"📍 <a href=\"{make_point_url(DEFAULT_DEST_COORDS, DEFAULT_DEST_NAME)}\">Точка на карте</a>\n\n"
+            "Назначить баню: /setbanya"
         )
-        await message.answer(text, reply_markup=banya_keyboard(DEFAULT_DEST_COORDS, DEFAULT_START_COORDS, DEFAULT_DEST_NAME))
+        await message.answer(text, reply_markup=banya_keyboard(DEFAULT_DEST_COORDS, DEFAULT_DEST_NAME))
         return
 
     _, date, tm, place, notes, start_place, start_coords, dest_coords = row
-    dest_coords = dest_coords or resolve_dest_coords(place, notes) or DEFAULT_DEST_COORDS
-    start_coords = start_coords or DEFAULT_START_COORDS
+    if not dest_coords:
+        dest_coords = resolve_dest_coords(place, notes or "")
     start_place = start_place or DEFAULT_START_NAME
 
-    route_url = make_route_url(start_coords, dest_coords)
+    route_url = make_route_url(dest_coords, place)
     point_url = make_point_url(dest_coords, place)
+    coords_line = f"📌 Координаты: <code>{dest_coords}</code>\n" if dest_coords else ""
 
     await message.answer(
         f"🧖‍♂️ <b>Следующая баня</b>\n\n"
         f"📅 Дата: <b>{date}</b>\n"
         f"🕐 Время: <b>{tm}</b>\n"
         f"📍 Место: <b>{place}</b>\n"
-        f"📌 Координаты: <code>{dest_coords}</code>\n"
-        f"🚉 Сбор / старт: <b>{start_place}</b>\n"
-        f"📝 Заметки: {notes or '—'}\n\n"
-        f"🗺 <a href=\"{route_url}\">Маршрут с пробками (Яндекс.Карты)</a>\n"
-        f"📍 <a href=\"{point_url}\">Точка на карте</a>\n\n"
-        f"<i>Актуальные пробки и время в пути Яндекс посчитает при открытии ссылки.</i>",
-        reply_markup=banya_keyboard(dest_coords, start_coords, place),
+        f"{coords_line}"
+        f"🚉 Старт: <b>{start_place}</b>\n\n"
+        f"🗺 <a href=\"{route_url}\">Маршрут из Бутово (пробки)</a>\n"
+        f"📍 <a href=\"{point_url}\">Точка на карте / поиск</a>\n\n"
+        f"<i>Пробки и время в пути Яндекс посчитает при открытии ссылки.</i>",
+        reply_markup=banya_keyboard(dest_coords, place),
     )
 
 
@@ -840,12 +819,13 @@ async def cmd_route(message: Message):
     row = db.get_next_banya()
     if row:
         _, date, tm, place, notes, start_place, start_coords, dest_coords = row
-        dest_coords = dest_coords or resolve_dest_coords(place, notes) or DEFAULT_DEST_COORDS
-        title = f"🧖‍♂️ <b>Маршрут до бани:</b> {place}\n📅 {date} в {tm}\n🚉 Старт по умолчанию: {start_place}\n\nВыбери точку старта ниже — Яндекс откроет маршрут с пробками:"
+        if not dest_coords:
+            dest_coords = resolve_dest_coords(place, notes or "")
+        title = f"🧖‍♂️ <b>Маршрут до бани:</b> {place}\n📅 {date} в {tm}\n🚉 Старт: {DEFAULT_START_NAME}\n\nНажми кнопку — Яндекс откроет маршрут с пробками:"
     else:
         place = DEFAULT_DEST_NAME
         dest_coords = DEFAULT_DEST_COORDS
-        title = f"📍 <b>{DEFAULT_DEST_NAME}</b>\n\nБаня пока не назначена, но маршрут до места уже можно посмотреть:"
+        title = f"📍 <b>{DEFAULT_DEST_NAME}</b>\n\nБаня пока не назначена, но маршрут посмотреть можно:"
 
     await message.answer(title, reply_markup=route_keyboard(dest_coords, place))
 
@@ -904,9 +884,7 @@ async def cmd_wish(message: Message):
         reason = parts[2]
         row = find_user(query)
         if not row:
-            await message.answer(
-                f"Не нашёл «{query}». Пусть человек напишет любое сообщение в чат, и бот его запомнит."
-            )
+            await message.answer(f"Не нашёл «{query}». Пусть человек напишет сообщение в чат.")
             return
         target_id, target_username, target_name = row[0], row[1], row[2]
 
@@ -1034,10 +1012,10 @@ async def cmd_randomquote(message: Message):
 async def cmd_countdown(message: Message):
     row = db.get_next_banya()
     if row:
-        _, _, _, place, notes, _, start_coords, dest_coords = row
-        dest_coords = dest_coords or resolve_dest_coords(place, notes) or DEFAULT_DEST_COORDS
-        start_coords = start_coords or DEFAULT_START_COORDS
-        await message.answer(build_countdown_text(), reply_markup=banya_keyboard(dest_coords, start_coords, place))
+        _, _, _, place, notes, _, _, dest_coords = row
+        if not dest_coords:
+            dest_coords = resolve_dest_coords(place, notes or "")
+        await message.answer(build_countdown_text(), reply_markup=banya_keyboard(dest_coords, place))
     else:
         await message.answer(build_countdown_text(), reply_markup=banya_keyboard())
 
@@ -1088,10 +1066,10 @@ async def build_weather_text():
     t_max = daily["temperature_2m_max"][0]
     t_min = daily["temperature_2m_min"][0]
     d_desc = WEATHER_CODES.get(daily["weather_code"][0], "")
-    route_url = make_route_url(DEFAULT_START_COORDS, DEFAULT_DEST_COORDS)
+    route_url = make_route_url(DEFAULT_DEST_COORDS, DEFAULT_DEST_NAME)
     point_url = make_point_url(DEFAULT_DEST_COORDS, DEFAULT_DEST_NAME)
     return (
-        f"📍 <b>{DEFAULT_DEST_NAME}</b>\n"
+        f"📍 <b>Банька Димана (54.802600, 37.381510)</b>\n"
         f"🌡 Сейчас: <b>{temp}°C</b>, {desc}\n"
         f"📅 Днём: от <b>{t_min}°C</b> до <b>{t_max}°C</b>, {d_desc}\n"
         f"🗺 <a href=\"{route_url}\">Маршрут из Бутово (пробки)</a> · "
@@ -1233,19 +1211,19 @@ async def job_thursday():
         row = db.get_next_banya()
         if row:
             _, date, tm, place, notes, start_place, start_coords, dest_coords = row
-            dest_coords = dest_coords or resolve_dest_coords(place, notes) or DEFAULT_DEST_COORDS
-            start_coords = start_coords or DEFAULT_START_COORDS
-            start_place = start_place or DEFAULT_START_NAME
+            if not dest_coords:
+                dest_coords = resolve_dest_coords(place, notes or "")
             route_line = (
-                f"🚉 Старт: <b>{start_place}</b> → <b>{place}</b>\n"
-                f"🗺 <a href=\"{make_route_url(start_coords, dest_coords)}\">Маршрут с пробками</a>\n"
-                f"📍 <a href=\"{make_point_url(dest_coords, place)}\">Точка на карте</a>\n\n"
+                f"📍 <b>{place}</b>\n"
+                f"🗺 <a href=\"{make_route_url(dest_coords, place)}\">Маршрут из Бутово (пробки)</a> · "
+                f"<a href=\"{make_point_url(dest_coords, place)}\">Точка на карте</a>\n\n"
             )
-            kb = banya_keyboard(dest_coords, start_coords, place)
+            kb = banya_keyboard(dest_coords, place)
         else:
             route_line = (
-                f"🗺 <a href=\"{make_route_url(DEFAULT_START_COORDS, DEFAULT_DEST_COORDS)}\">Маршрут из Бутово с пробками</a>\n"
-                f"📍 <a href=\"{make_point_url(DEFAULT_DEST_COORDS, DEFAULT_DEST_NAME)}\">Точка на карте</a>\n\n"
+                f"📍 <b>{DEFAULT_DEST_NAME}</b>\n"
+                f"🗺 <a href=\"{make_route_url(DEFAULT_DEST_COORDS, DEFAULT_DEST_NAME)}\">Маршрут из Бутово (пробки)</a> · "
+                f"<a href=\"{make_point_url(DEFAULT_DEST_COORDS, DEFAULT_DEST_NAME)}\">Точка на карте</a>\n\n"
             )
             kb = banya_keyboard()
 
