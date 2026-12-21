@@ -75,6 +75,12 @@ SHMOT_ITEMS = [
     "🧺 Простыни, полотенца, шапки",
 ]
 
+WEATHER_POINTS = [
+    ("Банька Димана (Романовские дачи)", 54.802600, 37.381510),
+    ("Банька Ганса (д. Волосово)", 55.066140, 37.439460),
+    ("Банька в Дрожжях", 55.531814, 37.583410),
+]
+
 WEATHER_CODES = {
     0: "Ясно", 1: "Преимущественно ясно", 2: "Переменная облачность", 3: "Пасмурно",
     45: "Туман", 48: "Туман с изморозью",
@@ -192,7 +198,7 @@ def resolve_dest_coords(place: str, notes: str = ""):
         return "54.802600,37.381510"
     if "дрожж" in low:
         return "55.531814,37.583410"
-    if "ганс" in low:
+    if "ганс" in low or "волосов" in low:
         return "55.066140,37.439460"
     c = parse_coords(place + " " + (notes or ""))
     if c:
@@ -340,17 +346,35 @@ def next_banya_dt():
 
 
 def build_countdown_text():
-    target = next_banya_dt()
+    row = db.get_next_banya()
     now = msk_now()
+    target = None
+    place_line = "📍 Место: <b>пока не назначено</b>\n"
+    if row:
+        _, date_s, time_s, place, notes, start_place, start_coords, dest_coords = row
+        if place:
+            place_line = f"📍 Место: <b>{place}</b>\n"
+        try:
+            target = datetime.strptime(f"{date_s} {time_s}", "%Y-%m-%d %H:%M")
+        except Exception:
+            target = None
+
+    if target is None:
+        days_ahead = (3 - now.weekday()) % 7
+        target = now.replace(hour=18, minute=0, second=0, microsecond=0) + timedelta(days=days_ahead)
+        if target <= now:
+            target += timedelta(days=7)
+
     diff = target - now
     if diff.total_seconds() <= 0:
-        return "🔥 Баня уже сегодня/идёт! Веник в руки!"
+        return f"🔥 <b>Баня уже сегодня/идёт!</b>\n{place_line}Веник в руки!"
     total_sec = int(diff.total_seconds())
     days = total_sec // 86400
     hours = (total_sec % 86400) // 3600
     minutes = (total_sec % 3600) // 60
     return (
         f"⏳ <b>До следующей бани:</b>\n"
+        f"{place_line}"
         f"🗓 <b>{target.strftime('%d.%m.%Y %H:%M')}</b> (МСК)\n\n"
         f"Осталось: <b>{days} д. {hours} ч. {minutes} мин.</b>\n"
         f"Веник уже скучает!"
@@ -593,7 +617,6 @@ async def handle_form_callback(callback: CallbackQuery):
             )
         return
 
-    # Остальные шаги формы работают только в личке
     if not is_private:
         await callback.answer("Продолжи заполнение в личке с ботом 👇", url=f"https://t.me/{BOT_USERNAME}?start=setbanya")
         return
@@ -723,7 +746,6 @@ async def handle_form_callback(callback: CallbackQuery):
         except Exception:
             await bot.send_message(chat_id, final_text, reply_markup=kb)
 
-        # Публикуем одну итоговую карточку в групповой чат (откуда запускали или привязанный)
         announce_chat_id = origin or read_chat_id()
         if announce_chat_id and announce_chat_id != user_id:
             try:
@@ -768,7 +790,7 @@ async def handle_form_text(message: Message, state: dict):
             state["dest_coords"] = "55.531814,37.583410"
             state["need_coords"] = False
             state["step"] = "date"
-        elif "ганс" in low:
+        elif "ганс" in low or "волосов" in low:
             state["dest_coords"] = "55.066140,37.439460"
             state["need_coords"] = False
             state["step"] = "date"
@@ -846,7 +868,7 @@ async def cmd_start(message: Message):
         "/quote — сохранить цитату (ответом)\n"
         "/randomquote — случайная цитата\n"
         "/countdown — сколько до бани\n"
-        "/weather — погода\n"
+        "/weather — погода по трём точкам\n"
         "/tip — банная мудрость\n"
         "/roll — случайный дежурный\n"
         "/rules — правила рейтинга\n"
@@ -892,7 +914,6 @@ async def cmd_setbanya(message: Message):
         await send_form_step_new(message.chat.id, state)
         return
 
-    # В группе: пытаемся отправить в личку, чтобы не засорять чат
     ok = await try_start_private_wizard(message.from_user.id, message.chat.id)
     if ok:
         await message.reply(
@@ -1201,47 +1222,162 @@ async def cmd_backup(message: Message):
             await message.answer("Не удалось отправить бэкап 😔")
 
 
-async def get_weather():
+# ---------- Погода (3 точки + fallback wttr.in) ----------
+
+async def fetch_weather_open_meteo(lat: float, lon: float):
     url = "https://api.open-meteo.com/v1/forecast"
     params = {
-        "latitude": 54.802600,
-        "longitude": 37.381510,
+        "latitude": lat,
+        "longitude": lon,
         "current": "temperature_2m,weather_code",
         "daily": "temperature_2m_max,temperature_2m_min,weather_code",
         "timezone": "Europe/Moscow",
         "forecast_days": 1,
     }
-    async with aiohttp.ClientSession() as session:
+    headers = {"User-Agent": "BanyaBot/1.0 (Telegram bot)"}
+    timeout = aiohttp.ClientTimeout(total=10)
+    async with aiohttp.ClientSession(timeout=timeout, headers=headers) as session:
         async with session.get(url, params=params) as resp:
-            return await resp.json()
+            if resp.status != 200:
+                text = await resp.text()
+                raise RuntimeError(f"Open-Meteo HTTP {resp.status}: {text[:200]}")
+            data = await resp.json()
+
+    cur = data.get("current") or {}
+    daily = data.get("daily") or {}
+    temp = cur.get("temperature_2m")
+    code = cur.get("weather_code", cur.get("weathercode", 0))
+    t_max = (daily.get("temperature_2m_max") or [None])[0]
+    t_min = (daily.get("temperature_2m_min") or [None])[0]
+    d_code = (daily.get("weather_code") or daily.get("weathercode") or [0])[0]
+    if temp is None or t_max is None or t_min is None:
+        raise RuntimeError("Open-Meteo: missing temperature fields")
+
+    return {
+        "temp": temp,
+        "desc": WEATHER_CODES.get(int(code), f"Код {code}"),
+        "t_max": t_max,
+        "t_min": t_min,
+        "d_desc": WEATHER_CODES.get(int(d_code), f"Код {d_code}"),
+    }
+
+
+async def fetch_weather_wttr(lat: float, lon: float):
+    url = f"https://wttr.in/{lat},{lon}?format=j1&lang=ru"
+    headers = {"User-Agent": "curl/8.0"}
+    timeout = aiohttp.ClientTimeout(total=12)
+    async with aiohttp.ClientSession(timeout=timeout, headers=headers) as session:
+        async with session.get(url) as resp:
+            if resp.status != 200:
+                raise RuntimeError(f"wttr.in HTTP {resp.status}")
+            data = await resp.json()
+
+    cur_list = data.get("current_condition") or []
+    if not cur_list:
+        raise RuntimeError("wttr.in: empty current_condition")
+    cur = cur_list[0]
+    temp = cur.get("temp_C")
+    desc_ru = ""
+    if cur.get("lang_ru"):
+        desc_ru = cur["lang_ru"][0].get("value", "")
+    if not desc_ru and cur.get("weatherDesc"):
+        desc_ru = cur["weatherDesc"][0].get("value", "")
+
+    w_list = data.get("weather") or []
+    t_max = w_list[0].get("maxtempC") if w_list else temp
+    t_min = w_list[0].get("mintempC") if w_list else temp
+    d_desc = desc_ru
+    if w_list and w_list[0].get("hourly"):
+        try:
+            noon = w_list[0]["hourly"][4]
+            d_desc = (
+                (noon.get("lang_ru") or [{}])[0].get("value")
+                or (noon.get("weatherDesc") or [{}])[0].get("value")
+                or desc_ru
+            )
+        except Exception:
+            pass
+
+    return {
+        "temp": temp,
+        "desc": desc_ru or "—",
+        "t_max": t_max,
+        "t_min": t_min,
+        "d_desc": d_desc or "—",
+    }
+
+
+async def get_weather_at(lat: float, lon: float):
+    try:
+        return await fetch_weather_open_meteo(lat, lon)
+    except Exception as e:
+        log.warning(f"Open-Meteo failed for {lat},{lon}: {e}; trying wttr.in")
+        return await fetch_weather_wttr(lat, lon)
 
 
 async def build_weather_text():
-    data = await get_weather()
-    cur = data["current"]
-    daily = data["daily"]
-    temp = cur["temperature_2m"]
-    desc = WEATHER_CODES.get(cur["weather_code"], f"Код {cur['weather_code']}")
-    t_max = daily["temperature_2m_max"][0]
-    t_min = daily["temperature_2m_min"][0]
-    d_desc = WEATHER_CODES.get(daily["weather_code"][0], "")
-    route_url = make_route_url(DEFAULT_START_COORDS, DEFAULT_DEST_COORDS, DEFAULT_DEST_NAME)
-    point_url = make_point_url(DEFAULT_DEST_COORDS, DEFAULT_DEST_NAME)
-    return (
-        f"📍 <b>Банька Димана (54.802600, 37.381510)</b>\n"
-        f"🌡 Сейчас: <b>{temp}°C</b>, {desc}\n"
-        f"📅 Днём: от <b>{t_min}°C</b> до <b>{t_max}°C</b>, {d_desc}\n"
-        f"🗺 <a href=\"{route_url}\">Маршрут из Бутово (пробки)</a> · "
-        f"<a href=\"{point_url}\">Точка на карте</a>"
+    points = list(WEATHER_POINTS)
+    active_label = None
+    row = db.get_next_banya()
+
+    if row:
+        _, date, tm, place, notes, start_place, start_coords, dest_coords = row
+        place_clean = (place or "").strip()
+        low = place_clean.lower()
+        matched = False
+        for label, lat, lon in WEATHER_POINTS:
+            low_label = label.lower()
+            if (
+                ("диман" in low and "диман" in low_label)
+                or ("ганс" in low and "ганс" in low_label)
+                or ("волосов" in low and "волосов" in low_label)
+                or ("дрожж" in low and "дрожж" in low_label)
+                or (place_clean and place_clean.lower() in low_label)
+            ):
+                active_label = label
+                matched = True
+                break
+        if not matched:
+            coords = dest_coords or resolve_dest_coords(place_clean, notes or "")
+            if coords:
+                try:
+                    lat_s, lon_s = coords.split(",")
+                    points.append((place_clean or "Выбранная баня", float(lat_s), float(lon_s)))
+                    active_label = place_clean or "Выбранная баня"
+                except Exception:
+                    pass
+
+    results = await asyncio.gather(
+        *[get_weather_at(lat, lon) for _, lat, lon in points],
+        return_exceptions=True,
     )
+
+    lines = ["🌦 <b>Погода по точкам бани:</b>\n"]
+    any_ok = False
+    for (label, lat, lon), res in zip(points, results):
+        if isinstance(res, Exception) or not res:
+            lines.append(f"• <b>{label}</b>: не удалось получить погоду 😔")
+            continue
+        any_ok = True
+        star = " ⭐ <i>(следующая баня)</i>" if active_label and label == active_label else ""
+        lines.append(
+            f"• <b>{label}</b>{star}\n"
+            f"  🌡 Сейчас: <b>{res['temp']}°C</b>, {res['desc']}\n"
+            f"  📅 Днём: от <b>{res['t_min']}°C</b> до <b>{res['t_max']}°C</b>, {res['d_desc']}"
+        )
+
+    if not any_ok:
+        return "Не удалось получить погоду 😔 Попробуй чуть позже."
+    return "\n".join(lines)
 
 
 @dp.message(Command("weather"))
 async def cmd_weather(message: Message):
     try:
-        await message.answer(await build_weather_text())
+        text = await build_weather_text()
+        await message.answer(text)
     except Exception as e:
-        log.error(f"weather cmd error: {e}")
+        log.exception(f"weather cmd error: {e}")
         await message.answer("Не удалось получить погоду 😔")
 
 
@@ -1267,7 +1403,8 @@ async def handle_act(callback: CallbackQuery):
     elif action == "weather":
         try:
             await callback.message.answer(await build_weather_text())
-        except Exception:
+        except Exception as e:
+            log.exception(f"weather cb error: {e}")
             await callback.message.answer("Не удалось получить погоду 😔")
         await callback.answer()
     elif action == "countdown":
@@ -1395,7 +1532,7 @@ async def job_thursday():
         )
         await bot.send_message(chat_id, text, reply_markup=kb)
     except Exception as e:
-        log.error(f"weather job error: {e}")
+        log.exception(f"thursday job error: {e}")
         await bot.send_message(chat_id, "🧖‍♂️ Сегодня баня! Но погоду узнать не удалось.")
 
 
@@ -1491,7 +1628,6 @@ async def handle_any_message(message: Message):
     if not message.text or message.text.startswith("/"):
         return
 
-    # Форму обрабатываем ТОЛЬКО в личке
     if message.chat.type == "private" and message.from_user.id in FORM_STATES:
         await handle_form_text(message, FORM_STATES[message.from_user.id])
         return
