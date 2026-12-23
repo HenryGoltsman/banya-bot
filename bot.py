@@ -42,6 +42,7 @@ TIP_COOLDOWN = 4 * 3600
 KEYWORD_COOLDOWN = 600
 
 BOT_USERNAME = "banya_tula_bot"
+DEFAULT_CHAT_ID = -1003377480509
 
 DEFAULT_DEST_NAME = "Банька Димана"
 DEFAULT_DEST_COORDS = "54.802600,37.381510"
@@ -75,12 +76,6 @@ SHMOT_ITEMS = [
     "🧺 Простыни, полотенца, шапки",
 ]
 
-WEATHER_POINTS = [
-    ("Банька Димана (Романовские дачи)", 54.802600, 37.381510),
-    ("Банька Ганса (д. Волосово)", 55.066140, 37.439460),
-    ("Банька в Дрожжях", 55.531814, 37.583410),
-]
-
 WEATHER_CODES = {
     0: "Ясно", 1: "Преимущественно ясно", 2: "Переменная облачность", 3: "Пасмурно",
     45: "Туман", 48: "Туман с изморозью",
@@ -95,9 +90,9 @@ WEATHER_CODES = {
     95: "Гроза", 96: "Гроза с мелким градом", 99: "Гроза с крупным градом",
 }
 
-# Активная форма по user_id (заполняется в личке)
 FORM_STATES: dict[int, dict] = {}
 FORM_TIMEOUT = 20 * 60
+LAST_SENT: dict[str, str] = {}
 
 
 class UserRegistrationMiddleware(BaseMiddleware):
@@ -123,7 +118,8 @@ def read_chat_id():
         with open(".chatid", "r") as f:
             return int(f.read().strip())
     except Exception:
-        return None
+        pass
+    return DEFAULT_CHAT_ID
 
 
 def msk_now():
@@ -422,8 +418,6 @@ async def send_banya_poll(chat_id: int, intro: str = ""):
         db.save_poll(poll_msg.poll.id)
 
 
-# ---------- Пошаговая форма в личке ----------
-
 def get_steps_for_state(state: dict):
     if state.get("need_coords"):
         return ["place", "coords", "date", "time", "start", "confirm"]
@@ -521,7 +515,7 @@ def render_form_step(state: dict):
             ],
         ]
 
-    else:  # confirm
+    else:
         route_url = make_route_url(state["start_coords"], state["dest_coords"], state["place"])
         point_url = make_point_url(state["dest_coords"], state["place"])
         coords_str = state["dest_coords"] or "по названию (без координат)"
@@ -831,8 +825,6 @@ async def handle_form_text(message: Message, state: dict):
     await send_form_step_new(message.chat.id, state)
 
 
-# ---------- Команды ----------
-
 @dp.message(Command("start", "help"))
 async def cmd_start(message: Message):
     db.get_or_create_user(message.from_user.id, message.from_user.username, message.from_user.full_name)
@@ -868,7 +860,7 @@ async def cmd_start(message: Message):
         "/quote — сохранить цитату (ответом)\n"
         "/randomquote — случайная цитата\n"
         "/countdown — сколько до бани\n"
-        "/weather — погода по трём точкам\n"
+        "/weather — погода для следующей бани\n"
         "/tip — банная мудрость\n"
         "/roll — случайный дежурный\n"
         "/rules — правила рейтинга\n"
@@ -1222,8 +1214,6 @@ async def cmd_backup(message: Message):
             await message.answer("Не удалось отправить бэкап 😔")
 
 
-# ---------- Погода (3 точки + fallback wttr.in) ----------
-
 async def fetch_weather_open_meteo(lat: float, lon: float):
     url = "https://api.open-meteo.com/v1/forecast"
     params = {
@@ -1315,66 +1305,43 @@ async def get_weather_at(lat: float, lon: float):
         return await fetch_weather_wttr(lat, lon)
 
 
-async def build_weather_text():
-    points = list(WEATHER_POINTS)
-    active_label = None
+async def build_weather_text_for_next_banya():
     row = db.get_next_banya()
+    if not row:
+        return "Баня пока не назначена. Назначь её через /setbanya, и я покажу погоду для нужной точки 🌦"
 
-    if row:
-        _, date, tm, place, notes, start_place, start_coords, dest_coords = row
-        place_clean = (place or "").strip()
-        low = place_clean.lower()
-        matched = False
-        for label, lat, lon in WEATHER_POINTS:
-            low_label = label.lower()
-            if (
-                ("диман" in low and "диман" in low_label)
-                or ("ганс" in low and "ганс" in low_label)
-                or ("волосов" in low and "волосов" in low_label)
-                or ("дрожж" in low and "дрожж" in low_label)
-                or (place_clean and place_clean.lower() in low_label)
-            ):
-                active_label = label
-                matched = True
-                break
-        if not matched:
-            coords = dest_coords or resolve_dest_coords(place_clean, notes or "")
-            if coords:
-                try:
-                    lat_s, lon_s = coords.split(",")
-                    points.append((place_clean or "Выбранная баня", float(lat_s), float(lon_s)))
-                    active_label = place_clean or "Выбранная баня"
-                except Exception:
-                    pass
+    _, date, tm, place, notes, start_place, start_coords, dest_coords = row
+    place_clean = (place or "").strip()
+    coords = dest_coords or resolve_dest_coords(place_clean, notes or "")
 
-    results = await asyncio.gather(
-        *[get_weather_at(lat, lon) for _, lat, lon in points],
-        return_exceptions=True,
+    if not coords:
+        return f"Для бани «{place_clean}» не указаны координаты, поэтому не могу показать погоду 🌦\nМожно указать координаты при следующем назначении бани."
+
+    try:
+        lat_s, lon_s = coords.split(",")
+        lat, lon = float(lat_s.strip()), float(lon_s.strip())
+    except Exception:
+        return f"Не удалось разобрать координаты для бани «{place_clean}» 🤷"
+
+    try:
+        w = await get_weather_at(lat, lon)
+    except Exception as e:
+        log.exception(f"weather fetch failed for {place_clean} ({lat},{lon}): {e}")
+        return f"Не удалось получить погоду для бани «{place_clean}» 😔 Попробуй чуть позже."
+
+    return (
+        f"🌦 <b>Погода для следующей бани:</b>\n"
+        f"📍 <b>{place_clean}</b> (координаты: <code>{coords}</code>)\n\n"
+        f"🌡 Сейчас: <b>{w['temp']}°C</b>, {w['desc']}\n"
+        f"📅 Днём: от <b>{w['t_min']}°C</b> до <b>{w['t_max']}°C</b>, {w['d_desc']}\n"
+        f"🗓 Баня: <b>{fmt_dmy(date)}</b> в <b>{tm}</b>"
     )
-
-    lines = ["🌦 <b>Погода по точкам бани:</b>\n"]
-    any_ok = False
-    for (label, lat, lon), res in zip(points, results):
-        if isinstance(res, Exception) or not res:
-            lines.append(f"• <b>{label}</b>: не удалось получить погоду 😔")
-            continue
-        any_ok = True
-        star = " ⭐ <i>(следующая баня)</i>" if active_label and label == active_label else ""
-        lines.append(
-            f"• <b>{label}</b>{star}\n"
-            f"  🌡 Сейчас: <b>{res['temp']}°C</b>, {res['desc']}\n"
-            f"  📅 Днём: от <b>{res['t_min']}°C</b> до <b>{res['t_max']}°C</b>, {res['d_desc']}"
-        )
-
-    if not any_ok:
-        return "Не удалось получить погоду 😔 Попробуй чуть позже."
-    return "\n".join(lines)
 
 
 @dp.message(Command("weather"))
 async def cmd_weather(message: Message):
     try:
-        text = await build_weather_text()
+        text = await build_weather_text_for_next_banya()
         await message.answer(text)
     except Exception as e:
         log.exception(f"weather cmd error: {e}")
@@ -1402,7 +1369,7 @@ async def handle_act(callback: CallbackQuery):
         await callback.answer()
     elif action == "weather":
         try:
-            await callback.message.answer(await build_weather_text())
+            await callback.message.answer(await build_weather_text_for_next_banya())
         except Exception as e:
             log.exception(f"weather cb error: {e}")
             await callback.message.answer("Не удалось получить погоду 😔")
@@ -1492,8 +1459,12 @@ async def job_poll():
     if not chat_id:
         log.warning("chat_id не привязан — напоминание пропущено")
         return
+    today = msk_now().date().isoformat()
+    if LAST_SENT.get("wed_poll") == today:
+        return
     try:
         await send_banya_poll(chat_id, intro="🧖‍♂️ Завтра баня! Кто идёт?")
+        LAST_SENT["wed_poll"] = today
     except Exception as e:
         log.error(f"poll job error: {e}")
 
@@ -1502,8 +1473,11 @@ async def job_thursday():
     chat_id = read_chat_id()
     if not chat_id:
         return
+    today = msk_now().date().isoformat()
+    if LAST_SENT.get("thu_remind") == today:
+        return
     try:
-        weather_text = await build_weather_text()
+        weather_text = await build_weather_text_for_next_banya()
         row = db.get_next_banya()
         if row:
             _, date, tm, place, notes, start_place, start_coords, dest_coords = row
@@ -1531,14 +1505,19 @@ async def job_thursday():
             f"Веник сам себя не возьмёт!"
         )
         await bot.send_message(chat_id, text, reply_markup=kb)
+        LAST_SENT["thu_remind"] = today
     except Exception as e:
         log.exception(f"thursday job error: {e}")
         await bot.send_message(chat_id, "🧖‍♂️ Сегодня баня! Но погоду узнать не удалось.")
+        LAST_SENT["thu_remind"] = today
 
 
 async def job_evening_report():
     chat_id = read_chat_id()
     if not chat_id:
+        return
+    today = msk_now().date().isoformat()
+    if LAST_SENT.get("thu_report") == today:
         return
     try:
         polls = db.get_unprocessed_polls()
@@ -1569,6 +1548,7 @@ async def job_evening_report():
         else:
             text += "\nВ опросе никто не отметился «Буду» — в следующий раз активнее!"
         await bot.send_message(chat_id, text)
+        LAST_SENT["thu_report"] = today
     except Exception as e:
         log.error(f"evening report error: {e}")
 
@@ -1577,6 +1557,9 @@ async def job_daily_tip():
     chat_id = read_chat_id()
     if not chat_id:
         return
+    today = msk_now().date().isoformat()
+    if LAST_SENT.get("daily_tip") == today:
+        return
     try:
         if db.get_quotes_count() > 0 and random.random() < 0.35:
             author, qtext = db.get_random_quote()
@@ -1584,18 +1567,28 @@ async def job_daily_tip():
         else:
             msg = "🧖‍♂️ <b>Утренняя банная мудрость:</b>\n\n" + random.choice(TIPS)
         await bot.send_message(chat_id, msg)
+        LAST_SENT["daily_tip"] = today
     except Exception as e:
         log.error(f"daily tip error: {e}")
 
 
-async def job_msg(text: str):
-    chat_id = read_chat_id()
-    if not chat_id:
-        return
-    try:
-        await bot.send_message(chat_id, text)
-    except Exception as e:
-        log.error(f"msg job error: {e}")
+async def job_catchup():
+    now = msk_now()
+    today = now.date().isoformat()
+    wd = now.weekday()
+    h = now.hour
+
+    if wd == 2 and h >= 15 and LAST_SENT.get("wed_poll") != today:
+        log.info("Catch-up: отправляю опрос среды")
+        await job_poll()
+    if wd == 3 and h >= 11 and LAST_SENT.get("thu_remind") != today:
+        log.info("Catch-up: отправляю напоминание четверга")
+        await job_thursday()
+    if wd == 3 and h >= 22 and LAST_SENT.get("thu_report") != today:
+        log.info("Catch-up: отправляю итоги четверга")
+        await job_evening_report()
+    if 10 <= h < 13 and LAST_SENT.get("daily_tip") != today:
+        await job_daily_tip()
 
 
 def setup_scheduler():
@@ -1618,6 +1611,11 @@ def setup_scheduler():
         job_daily_tip,
         CronTrigger(hour=10, minute=0),
         id="daily_tip",
+    )
+    scheduler.add_job(
+        job_catchup,
+        CronTrigger(minute="*/10"),
+        id="catchup",
     )
     scheduler.start()
 
